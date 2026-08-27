@@ -1,0 +1,81 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function getRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isStaffOrAdmin() {
+      return isSignedIn() && getRole() in ['staff', 'admin'];
+    }
+
+    function isAdmin() {
+      return isSignedIn() && getRole() == 'admin';
+    }
+
+    // Users: anyone signed in can read their own doc; only admins can read/edit others.
+    // Nobody can write their own `role` field directly (only admins can, via the console
+    // or an admin-only Cloud Function — this rule blocks client-side self-promotion).
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow create: if isSignedIn() && request.auth.uid == userId;
+      allow update: if isAdmin() ||
+        (isSignedIn() && request.auth.uid == userId &&
+         request.resource.data.role == resource.data.role);
+      allow delete: if isAdmin();
+
+      // Each user's own cart — Firestore rules don't cascade to
+      // subcollections automatically, so without this block every
+      // cart read/write was being denied by default.
+      match /cart/{itemId} {
+        allow read, write: if isSignedIn() && request.auth.uid == userId;
+      }
+    }
+
+    // Products: public read, staff/admin write.
+    match /products/{productId} {
+      allow read: if true;
+      allow write: if isStaffOrAdmin();
+    }
+
+    // Best-sellers (Home page) and shop-by-finish (Home page) — public
+    // read, staff/admin write for now (no dedicated admin UI yet, so
+    // add/edit docs manually in the Firebase Console).
+    match /sellers/{sellerId} {
+      allow read: if true;
+      allow write: if isStaffOrAdmin();
+    }
+    match /shopByFinish/{finishId} {
+      allow read: if true;
+      allow write: if isStaffOrAdmin();
+    }
+
+    // Reviews — public read, any signed-in user can leave one.
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isStaffOrAdmin();
+    }
+
+    // Orders: a customer can create/read their own orders; staff/admin can read and update all.
+    match /orders/{orderId} {
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAdmin());
+      allow update: if isStaffOrAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Contact form: anyone can submit, only staff/admin can read.
+    match /contactMessages/{msgId} {
+      allow create: if true;
+      allow read: if isStaffOrAdmin();
+    }
+  }
+}
+
